@@ -410,6 +410,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         code = ffx::OK;
         // The frame's depth, motion vectors and camera, for the frame
         // generated at its present.
+        crate::cardzones::note_upscaler(crate::cardzones::UPSCALER_FSR, title.render, title.upscale);
         crate::dlssfg::dispatched(
             list,
             title_list,

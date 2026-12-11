@@ -1084,6 +1084,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
                     )
                 };
                 // SAFETY: an open list and live resources.
+                crate::cardzones::after_compute(list);
                 unsafe { list.list.ResourceBarrier(host) };
             }
         });
@@ -1182,6 +1183,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     } else {
         list.note_op(|| format!("title copy {src:#x} -> {dst:#x} ({len:#x} bytes) on the card, from a buffer object's copy"));
     }
+    crate::cardzones::after_compute(list);
     crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
     list.note_gpu_work();
     list.bump_indirect_epoch();
@@ -1272,6 +1274,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
         list.note_gpu_work();
         list.bump_indirect_epoch();
+        crate::cardzones::after_compute(list);
         // SAFETY: an open list and live textures.
         unsafe { list.list.CopyResource(to, from) };
     } else if let (Some((to, a)), Some((from, b))) = (
@@ -1430,6 +1433,7 @@ extern "system" fn copy_texture_region(
     const _: () = assert!(size_of::<CopyLocation>() == size_of::<D3D12_TEXTURE_COPY_LOCATION>());
     list.note_gpu_work();
     list.bump_indirect_epoch();
+    crate::cardzones::after_compute(list);
     // SAFETY: an open list; both locations in the host's layout, naming
     // live resources; the box is the title's (same layout).
     unsafe {
@@ -1466,6 +1470,7 @@ fn owned_footprint_source(
     #[cfg(feature = "diagnostics")]
     crate::regions::on_card(0, data as usize, bytes as usize);
     let at = shadow.offset(data);
+    crate::cardzones::after_compute(list);
     crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
     if at.is_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)) {
         return Some((shadow.buffer.clone(), at));
@@ -1553,6 +1558,7 @@ fn read_back(
         to.resource = buffer.as_raw().cast_const().cast();
         to.footprint = placed;
         let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
+        crate::cardzones::after_compute(list);
         crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
         // SAFETY: an open list; both locations in the host's layout, naming
         // a live texture and the live host copy, which the list keeps; the
@@ -1640,6 +1646,7 @@ pub(crate) fn copy_into_block(
     if let Some([to_barrier, _]) = bracket {
         crate::barriers::record_textures(&list.list, &[to_barrier]);
     } else if copy.rest().is_none() {
+        crate::cardzones::after_compute(list);
         crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
     }
     list.note_gpu_work();
@@ -1795,6 +1802,7 @@ extern "system" fn clear_rtv(
     let rtv = host.rtv(0, Some(texture), record.desc().as_ref());
     list.note_gpu_work();
     list.bump_indirect_epoch();
+    crate::cardzones::after_compute(list);
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
         uses(list, record.resource, RENDER_TARGET);
@@ -1850,6 +1858,7 @@ extern "system" fn clear_dsv(
     let dsv = host.dsv(texture, record.depth_desc().as_ref());
     list.note_gpu_work();
     list.bump_indirect_epoch();
+    crate::cardzones::after_compute(list);
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
         list.list

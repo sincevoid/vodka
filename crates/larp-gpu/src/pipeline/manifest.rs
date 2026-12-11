@@ -51,8 +51,9 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
-/// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 26] = [
+/// diagnostics, how the title's work is spread over threads and host queues,
+/// and this switch itself.
+const RUNTIME_ONLY: [&str; 36] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -63,6 +64,8 @@ const RUNTIME_ONLY: [&str; 26] = [
     "LARP_PIPELINE_WAIT_MS",
     "LARP_PIPELINE_HOLD_PRIORITY",
     "LARP_PIPELINE_BLOBS_MEMORY_MB",
+    "LARP_PIPELINE_WORKERS",
+    "LARP_PIPELINE_HOLD_WORKERS",
     "LARP_WORKER_STACK_MB",
     "LARP_LOG",
     "LARP_CARD_TIMES",
@@ -79,6 +82,14 @@ const RUNTIME_ONLY: [&str; 26] = [
     "LARP_VSYNC",
     "LARP_TEARING",
     "LARP_MOUSE_RAW_THREAD",
+    "LARP_SUBRENDER_WORKERS",
+    "LARP_ONE_QUEUE",
+    "LARP_ASYNC_COMPUTE",
+    "LARP_HITCH_MS",
+    "LARP_RR_KEEP_SR",
+    "LARP_RR_FRESH_FRAMES",
+    "LARP_RR_FALLBACK_DISPATCHES",
+    "LARP_THIN_PRIORITY",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
@@ -501,6 +512,17 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
 }
 
 fn exe_hash() -> io::Result<[u8; 32]> {
+    // Build de dev: um ID fixo mantém o manifest entre recompilações; só vale enquanto a descrição dos pipelines não mudar.
+    if let Some(id) = std::env::var_os("LARP_PIPELINE_EXE_ID").filter(|id| !id.is_empty()) {
+        tracing::warn!(
+            id = %id.to_string_lossy(),
+            "pipeline warm manifest: executable hash replaced by LARP_PIPELINE_EXE_ID (dev builds only)"
+        );
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"LARP_PIPELINE_EXE_ID:");
+        hash.update(id.as_encoded_bytes());
+        return Ok(*hash.finalize().as_bytes());
+    }
     let file = File::open(std::env::current_exe()?)?;
     let mut hash = blake3::Hasher::new();
     hash.update_reader(file)?;
@@ -630,6 +652,8 @@ mod tests {
             "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG",
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "LARP_HIDE_PIPELINE_BANNER",
             "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_VSYNC", "LARP_TEARING", "larp_log", "PATH", "LARPX",
+            "LARP_SUBRENDER_WORKERS", "LARP_ONE_QUEUE", "LARP_ASYNC_COMPUTE",
+            "LARP_HITCH_MS", "LARP_RR_KEEP_SR", "LARP_RR_FRESH_FRAMES", "LARP_RR_FALLBACK_DISPATCHES", "LARP_THIN_PRIORITY",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));

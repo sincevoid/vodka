@@ -252,6 +252,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_RT",
     "LARP_SUBRENDER_WORKERS",
     "LARP_LAZY_PIPELINES",
+    "LARP_PIPELINE_HOLD_WORKERS",
     "LARP_PERF_OVERLAY",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
@@ -472,6 +473,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if !launch.async_compute {
         child.env("LARP_ASYNC_COMPUTE", "0");
+    }
+    if launch.fast_pipeline_compile {
+        child.env("LARP_PIPELINE_HOLD_WORKERS", "max");
     }
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");

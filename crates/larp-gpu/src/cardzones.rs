@@ -87,7 +87,7 @@
 use crate::host::HostList;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_READBACK, D3D12_QUERY_HEAP_DESC,
@@ -101,6 +101,116 @@ use windows::core::Interface;
 /// The mark at the start of a list ([`own`]): what the title records before
 /// its first draw or dispatch there (clears, copies, barriers).
 pub(crate) const START: &str = "list start, before a draw or dispatch";
+
+// Separa barreiras, cópias e clears gravados depois de um dispatch para não inflarem o tempo do compute.
+pub(crate) const AFTER_COMPUTE: &str = "after compute: barriers, copies, clears";
+
+pub(crate) const UPSCALER_DLSS: u8 = 1;
+pub(crate) const UPSCALER_XESS: u8 = 2;
+pub(crate) const UPSCALER_FSR: u8 = 3;
+
+static CAM_X: AtomicU32 = AtomicU32::new(0);
+static CAM_Y: AtomicU32 = AtomicU32::new(0);
+static CAM_Z: AtomicU32 = AtomicU32::new(0);
+static CAM_UP: AtomicU8 = AtomicU8::new(2);
+static CAM_FRESH: AtomicBool = AtomicBool::new(false);
+
+static UPSCALER_KIND: AtomicU8 = AtomicU8::new(0);
+static RENDER_W: AtomicU32 = AtomicU32::new(0);
+static RENDER_H: AtomicU32 = AtomicU32::new(0);
+static OUTPUT_W: AtomicU32 = AtomicU32::new(0);
+static OUTPUT_H: AtomicU32 = AtomicU32::new(0);
+static UPSCALER_FRESH: AtomicBool = AtomicBool::new(false);
+
+fn dominant_axis(up: [f32; 4]) -> u8 {
+    let (ax, ay, az) = (up[0].abs(), up[1].abs(), up[2].abs());
+    if ax >= ay && ax >= az {
+        0
+    } else if ay >= az {
+        1
+    } else {
+        2
+    }
+}
+
+// Guarda a última câmera lida na janela sem trava, para o relatório de estado.
+pub(crate) fn note_camera(matrix: [[f32; 4]; 4]) {
+    let p = matrix[3];
+    if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+        return;
+    }
+    CAM_X.store(p[0].to_bits(), Ordering::Relaxed);
+    CAM_Y.store(p[1].to_bits(), Ordering::Relaxed);
+    CAM_Z.store(p[2].to_bits(), Ordering::Relaxed);
+    CAM_UP.store(dominant_axis(matrix[1]), Ordering::Relaxed);
+    CAM_FRESH.store(true, Ordering::Release);
+}
+
+// Guarda o upscaler e resoluções efetivamente usados no último dispatch da janela.
+#[inline(always)]
+pub(crate) fn note_upscaler(kind: u8, render: [u32; 2], upscale: [u32; 2]) {
+    if !times() {
+        return;
+    }
+    UPSCALER_KIND.store(kind, Ordering::Relaxed);
+    RENDER_W.store(render[0], Ordering::Relaxed);
+    RENDER_H.store(render[1], Ordering::Relaxed);
+    OUTPUT_W.store(upscale[0], Ordering::Relaxed);
+    OUTPUT_H.store(upscale[1], Ordering::Relaxed);
+    UPSCALER_FRESH.store(true, Ordering::Release);
+}
+
+fn take_camera() -> Option<([f32; 3], &'static str)> {
+    if !CAM_FRESH.swap(false, Ordering::Acquire) {
+        return None;
+    }
+    let pos = [
+        f32::from_bits(CAM_X.load(Ordering::Relaxed)),
+        f32::from_bits(CAM_Y.load(Ordering::Relaxed)),
+        f32::from_bits(CAM_Z.load(Ordering::Relaxed)),
+    ];
+    let up = match CAM_UP.load(Ordering::Relaxed) {
+        0 => "x",
+        1 => "y",
+        _ => "z",
+    };
+    Some((pos, up))
+}
+
+fn take_upscaler() -> (&'static str, [u32; 2], [u32; 2]) {
+    if !UPSCALER_FRESH.swap(false, Ordering::Acquire) {
+        return ("none", [0, 0], [0, 0]);
+    }
+    let name = match UPSCALER_KIND.load(Ordering::Relaxed) {
+        UPSCALER_DLSS => "dlss",
+        UPSCALER_XESS => "xess",
+        UPSCALER_FSR => "fsr",
+        _ => "none",
+    };
+    (
+        name,
+        [RENDER_W.load(Ordering::Relaxed), RENDER_H.load(Ordering::Relaxed)],
+        [OUTPUT_W.load(Ordering::Relaxed), OUTPUT_H.load(Ordering::Relaxed)],
+    )
+}
+
+fn active_fg() -> (u32, &'static str) {
+    if let Some((_, shown_each)) = crate::xefg::status()
+        && shown_each > 0
+    {
+        return (shown_each + 1, "xess");
+    }
+    let each = crate::dlssfg::generated_each();
+    if each > 0 {
+        let generator = match crate::dlssfg::running() {
+            Some(crate::dlssfg::Generator::Dlss) => "dlss",
+            Some(crate::dlssfg::Generator::Fsr) => "fsr",
+            None => "unknown",
+        };
+        return (each + 1, generator);
+    }
+    (0, "none")
+}
 
 /// Whether the card's time is summed by what ran (`LARP_CARD_TIMES`
 /// set and not 0).
@@ -209,6 +319,8 @@ unsafe impl Send for Marks {}
 pub(crate) struct OnList {
     /// What the last mark was for (0: none since the reset).
     key: AtomicU64,
+    // Indica que a marca atual é de compute, para after_compute só atuar nessa transição.
+    in_compute: AtomicBool,
     marks: Mutex<Marks>,
 }
 
@@ -223,6 +335,7 @@ impl OnList {
             return;
         }
         self.key.store(0, Ordering::Relaxed);
+        self.in_compute.store(false, Ordering::Relaxed);
         let mut m = self.marks();
         m.marks.clear();
         (m.on, m.closed, m.probed) = (false, 0, false);
@@ -273,11 +386,36 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     if !on() {
         return;
     }
+    if times() {
+        list.zones.in_compute.store(false, Ordering::Relaxed);
+    }
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if list.zones.key.load(Ordering::Relaxed) != key {
         marked(&list.list, &list.zones, key, scope, name());
     }
+}
+
+// Marca um dispatch de compute e sinaliza que barreiras/cópias/clears seguintes devem abrir outro trecho.
+#[inline(always)]
+pub(crate) fn mark_compute(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'static, str>) {
+    if !on() {
+        return;
+    }
+    mark(list, what, name);
+    if times() {
+        list.zones.in_compute.store(true, Ordering::Relaxed);
+    }
+}
+
+// Fecha o trecho de compute antes de barreira, cópia ou clear na mesma lista, sem multiplicar marcas seguidas.
+#[inline(always)]
+pub(crate) fn after_compute(list: &HostList) {
+    if !times() || !list.zones.in_compute.load(Ordering::Relaxed) {
+        return;
+    }
+    list.zones.in_compute.store(false, Ordering::Relaxed);
+    own(list, AFTER_COMPUTE);
 }
 
 /// [`mark`] for work of the layer's own, by its name.
@@ -879,8 +1017,15 @@ pub(crate) fn report() {
     // The draws again by the program of their last stage: one pixel
     // program is in many pipelines, each too light for the forty.
     let mut last_stage: std::collections::HashMap<String, f64> = Default::default();
+    // Totais de compute na fila gráfica por programa, para abrir a cauda fora dos 40 mais pesados.
+    let mut compute_programs: std::collections::HashMap<String, f64> = Default::default();
+    let mut after_compute_ms = 0.0f64;
     // Per queue, by the waits put on it: how its submissions stood.
     let mut stood: Vec<String> = Vec::new();
+    // O total da fila gráfica por tipo de trabalho: os quarenta mais pesados cobrem menos da metade dela.
+    let mut by_kind = [0.0f64; KINDS.len() + 1];
+    // O intervalo inteiro de cada fila, fora do ranking: entre os quarenta ele pode ficar de fora.
+    let mut between_all = [0.0f64; 2];
     for queue in 0..2 {
         let hz = crate::host::host().and_then(|h| h.queue_clock(queue)).map(|(_, hz)| hz).filter(|&hz| hz != 0);
         let gaps = between(queue, hz.map_or(0, |hz| hz * SENT_LATE_MS / 1000));
@@ -894,6 +1039,17 @@ pub(crate) fn report() {
         queues[queue] = (sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames, sums.len());
         let tag = ["", " (compute queue)"][queue];
         for (name, s) in &sums {
+            if queue == crate::queues::GRAPHICS {
+                let kind = KINDS.iter().position(|k| name.starts_with(k)).unwrap_or(KINDS.len());
+                by_kind[kind] += ms(s.ticks) / frames;
+                if let Some(program) = name.strip_prefix("compute ") {
+                    *compute_programs.entry(program.to_owned()).or_default() += ms(s.ticks) / frames;
+                } else if name == "dispatches" {
+                    *compute_programs.entry(name.clone()).or_default() += ms(s.ticks) / frames;
+                } else if name == AFTER_COMPUTE {
+                    after_compute_ms += ms(s.ticks) / frames;
+                }
+            }
             if let Some(programs) = name.strip_prefix(DRAWS) {
                 let last = programs.rsplit(" + ").next().unwrap_or(programs);
                 *last_stage.entry(last.to_owned()).or_default() += ms(s.ticks) / frames;
@@ -908,6 +1064,7 @@ pub(crate) fn report() {
                 all.push((ms(s.ticks) / frames, s.stretches as f64 / frames, ms(s.longest), name));
             }
         };
+        between_all[queue] = ms(gaps.all.ticks) / frames;
         gap(gaps.all, format!("{BETWEEN}{tag}"));
         gap(gaps.inside, format!("{BETWEEN}: lists of one submission{tag}"));
         gap(gaps.unsent, format!("{BETWEEN}: a submission not yet sent{tag}"));
@@ -954,7 +1111,9 @@ pub(crate) fn report() {
         "the card's time by what ran (LARP_CARD_TIMES), per frame over {frames:.0} frames: graphics queue {:.2} ms in {} kinds, compute \
          queue {:.2} ms in {} kinds, {:.1} marks not taken (list full); the heaviest as ms a frame (stretches a \
          frame, the longest stretch in ms): {}; the draws of all pipelines by their last stage's program (the pixel \
-         program where there is one), the heaviest thirty of {} as ms a frame: {}",
+         program where there is one), the heaviest thirty of {} as ms a frame: {}; the graphics queue's work by its \
+         kind as ms a frame: draws {:.3}, compute {:.3}, layer {:.3}, list starts {:.3}, other {:.3}; \
+         between lists in all as ms a frame: graphics queue {:.3}, compute queue {:.3}",
         queues[0].0,
         queues[0].1,
         queues[1].0,
@@ -962,8 +1121,43 @@ pub(crate) fn report() {
         FULL.swap(0, Ordering::Relaxed) as f64 / frames,
         heaviest.join("; "),
         last_stage.len(),
-        draws.join("; ")
+        draws.join("; "),
+        by_kind[0],
+        by_kind[1],
+        by_kind[2],
+        by_kind[3],
+        by_kind[4],
+        between_all[0],
+        between_all[1]
     );
+    let mut compute_list: Vec<(String, f64)> = compute_programs.into_iter().collect();
+    compute_list.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let compute_top: Vec<String> = compute_list.iter().take(30).map(|(name, ms)| format!("{name} {ms:.3}")).collect();
+    tracing::info!(
+        "the compute dispatches on the graphics queue by program (LARP_CARD_TIMES), per frame over {frames:.0} frames: \
+         {:.3} ms in {} programs, after compute (barriers, copies, clears) {:.3} ms; the heaviest thirty as ms a frame: {}",
+        by_kind[1],
+        compute_list.len(),
+        after_compute_ms,
+        compute_top.join("; ")
+    );
+    let (upscaler, render, output) = take_upscaler();
+    let rr = if upscaler == "dlss" && crate::rr::active_now() { "on" } else { "off" };
+    let (fg, fg_gen) = active_fg();
+    let reflex = crate::reflex::active_mode();
+    let fps_cap = crate::frame::cap_fps();
+    match take_camera() {
+        Some(([x, y, z], up)) => tracing::info!(
+            "window state (LARP_CARD_TIMES): camera={x:.2},{y:.2},{z:.2}, camera_up={up}, upscaler={upscaler}, \
+             render={}x{}, output={}x{}, rr={rr}, fg={fg}, fg_gen={fg_gen}, reflex={reflex}, fps_cap={fps_cap}",
+            render[0], render[1], output[0], output[1]
+        ),
+        None => tracing::info!(
+            "window state (LARP_CARD_TIMES): camera=none, upscaler={upscaler}, \
+             render={}x{}, output={}x{}, rr={rr}, fg={fg}, fg_gen={fg_gen}, reflex={reflex}, fps_cap={fps_cap}",
+            render[0], render[1], output[0], output[1]
+        ),
+    }
     crate::framewaits::report(frames);
     crate::tablefill::report(frames);
     crate::descriptor::stage::ways::report(frames);
@@ -979,6 +1173,10 @@ pub(crate) fn report() {
 /// What the name of a graphics pipeline's work starts with ([`pipeline`];
 /// [`report`] finds the draws by it).
 const DRAWS: &str = "draws: ";
+
+/// What the names of a queue's work start with, by kind ([`report`] sums
+/// the graphics queue's by them; any other name goes under "other").
+const KINDS: [&str; 4] = [DRAWS, "compute ", "layer: ", "list start"];
 
 /// What a pipeline's work goes under: its programs, each by [`program`]
 /// and joined by " + ". Made once per pipeline and kept.
@@ -1016,5 +1214,35 @@ pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
         Some(name) if times() => Cow::Owned(format!("{name} [{stage} {hash}]")),
         Some(name) => Cow::Owned(name.clone()),
         None => Cow::Owned(format!("{stage} {hash}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dominant_axis_detects_vertical_axis() {
+        assert_eq!(dominant_axis([0.0, 1.0, 0.0, 0.0]), 1);
+        assert_eq!(dominant_axis([0.0, 0.1, -0.99, 0.0]), 2);
+        assert_eq!(dominant_axis([-0.98, 0.1, 0.1, 0.0]), 0);
+    }
+
+    #[test]
+    fn camera_state_clears_after_read_and_ignores_non_finite() {
+        let _ = take_camera();
+        assert!(take_camera().is_none());
+        let mut m = [[0.0f32; 4]; 4];
+        m[1] = [0.0, 0.0, 1.0, 0.0];
+        m[3] = [10.5, -20.25, 3.0, 1.0];
+        note_camera(m);
+        let (pos, up) = take_camera().expect("fresh camera");
+        assert_eq!(pos, [10.5, -20.25, 3.0]);
+        assert_eq!(up, "z");
+        assert!(take_camera().is_none());
+
+        m[3] = [f32::NAN, 0.0, 0.0, 1.0];
+        note_camera(m);
+        assert!(take_camera().is_none());
     }
 }

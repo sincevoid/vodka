@@ -1,0 +1,9 @@
+[mcp_servers.rust-analyzer]
+command = "rust-analyzer-mcp"
+args = [
+    "--features",
+    "larp/diagnostics",
+    "--config",
+    "cargo.targetDir=true",
+    ".",
+]

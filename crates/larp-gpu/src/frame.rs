@@ -149,6 +149,12 @@ fn clock_interval() -> Duration {
     clock().as_ref().map_or(SIXTIETH, |c| c.interval)
 }
 
+// Teto de FPS ativo no relógio de quadros, para a linha de estado por janela.
+pub(crate) fn cap_fps() -> u32 {
+    let us = clock_interval().as_micros() as u64;
+    if us == 0 { 0 } else { ((1_000_000 + us / 2) / us) as u32 }
+}
+
 /// Device method: events are scheduled at every tick.
 pub(crate) extern "system" fn schedule(
     _: This,
@@ -228,7 +234,9 @@ pub(crate) extern "system" fn wait(
         tick -= 1;
         wait = Duration::ZERO;
     }
-    crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    let wait_us = wait.min(limit).as_micros() as u64;
+    crate::framewaits::slept(wait_us);
+    crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);
     let hr = if wait > limit {
         sleep_then_spin(limit);
         TIMEOUT

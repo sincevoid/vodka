@@ -148,6 +148,18 @@ pub fn set(mode: Mode) {
     WANTED.store(mode as u8, Relaxed);
 }
 
+// Modo do Reflex efetivamente entregue ao driver, para a linha de estado por janela.
+pub(crate) fn active_mode() -> &'static str {
+    if !ACTIVE.load(Relaxed) {
+        return "off";
+    }
+    match GIVEN.load(Relaxed) {
+        1 => "on",
+        2 => "boost",
+        _ => "off",
+    }
+}
+
 /// For the settings menu: how the mode stands now.
 pub fn status() -> String {
     let wanted = WANTED.load(Relaxed);
@@ -450,6 +462,7 @@ pub fn tick_begin() {
             REFUSED.fetch_add(1, Relaxed);
         }
         let slept = before.elapsed().as_micros() as u64;
+        crate::host::note_hitch_us(crate::host::HITCH_REFLEX, slept);
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);
         LONGEST_US.fetch_max(slept, Relaxed);

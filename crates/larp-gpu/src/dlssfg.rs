@@ -639,6 +639,16 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
+    // Registra a câmera da janela para o diagnóstico de perfil mesmo com FG desligado.
+    let diag_camera = if crate::cardzones::times() {
+        let cam = CAMERA_SOURCE.get().and_then(|read| read());
+        if let Some(c) = cam {
+            crate::cardzones::note_camera(c.matrix);
+        }
+        cam
+    } else {
+        None
+    };
     if generated_each() == 0 && !crate::xefg::presents() {
         return;
     }
@@ -684,7 +694,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         depth_inverted: d.depth_inverted,
         vectors_jittered: d.vectors_jittered,
         vectors_at_output: d.vectors_at_output,
-        camera: CAMERA_SOURCE.get().and_then(|read| read()),
+        camera: diag_camera.or_else(|| CAMERA_SOURCE.get().and_then(|read| read())),
     };
     pending_input(title_list, Some(inputs));
 }

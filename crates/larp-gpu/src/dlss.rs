@@ -1570,6 +1570,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 return;
             }
             code = FFX_OK;
+            crate::cardzones::note_upscaler(crate::cardzones::UPSCALER_XESS, render, upscale);
             crate::dlssfg::dispatched(
                 list,
                 title_list,
@@ -1675,7 +1676,18 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 state.after_foreign(list);
                 list.hold(Box::new(feature));
                 if succeeded(result) {
-                    release_idle(&ctx.feature);
+                    // Com VRAM de sobra o SR fica carregado: a queda de 1 frame para ele não recria a feature.
+                    static KEEP_SR: OnceLock<bool> = OnceLock::new();
+                    let keep_sr = *KEEP_SR.get_or_init(|| {
+                        match std::env::var("LARP_RR_KEEP_SR").ok().as_deref().map(str::trim) {
+                            Some("1" | "on" | "true" | "ON" | "TRUE") => true,
+                            Some("0" | "off" | "false" | "OFF" | "FALSE") => false,
+                            _ => !crate::cardmem::tight_budget(),
+                        }
+                    });
+                    if !keep_sr {
+                        release_idle(&ctx.feature);
+                    }
                     crate::rr::took(true);
                     crate::rr::eval_succeeded();
                     EVALUATED.fetch_add(1, Relaxed);
@@ -1734,6 +1746,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             }
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
+            crate::cardzones::note_upscaler(crate::cardzones::UPSCALER_DLSS, render, upscale);
             crate::dlssfg::dispatched(
                 list,
                 title_list,

@@ -19,7 +19,30 @@ use crate::host::HostList;
 pub const BUILT_IN: &str = "pass:29/28/28/28/34/28,albedo:0,specular:2f0sq,normals:1oct24,roughness:1gloss";
 
 const FFX_HDR: u32 = 1 << 0;
-const FRESH_FRAMES: u64 = 4;
+/// Quantos frames o G-buffer pode ficar sem ser ligado e ainda valer (`LARP_RR_FRESH_FRAMES`).
+fn fresh_frames() -> u64 {
+    static FRESH: OnceLock<u64> = OnceLock::new();
+    *FRESH.get_or_init(|| {
+        std::env::var("LARP_RR_FRESH_FRAMES")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(30, |n| n.clamp(4, 600))
+    })
+}
+
+/// Dispatches seguidos com o G-buffer velho antes de cair para o DLSS SR (`LARP_RR_FALLBACK_DISPATCHES`).
+// Um fade preto de cutscene deixa o G-buffer velho por 1 frame na volta: trocar RR -> SR -> RR ali trava.
+fn fallback_dispatches() -> u64 {
+    static N: OnceLock<u64> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LARP_RR_FALLBACK_DISPATCHES")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(4, |n| n.clamp(1, 30))
+    })
+}
+
+static STALE_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 const GIVE_UP_AFTER: u64 = 30;
 
 /// Override from `settings.rs`: 0 = unset (use env), 1 = off, 2 = on.
@@ -70,6 +93,11 @@ pub fn asked() -> bool {
 
 pub(crate) fn ready() -> bool {
     asked() && crate::dlss::rr_available() && !GIVEN_UP.load(Relaxed)
+}
+
+// Indica se o último dispatch do upscaler realmente rodou Ray Reconstruction (sem fallback para SR).
+pub(crate) fn active_now() -> bool {
+    LAST_TAKEN.load(Relaxed) == 2
 }
 
 pub fn status() -> String {
@@ -491,15 +519,24 @@ pub(crate) fn gather(
     } else {
         return fallback(&format!("G-buffer {} not yet seen", gbuffer::pass_key(&map.pass)));
     };
-    if now.saturating_sub(bound.frame) > FRESH_FRAMES {
-        return fallback(&format!("G-buffer {} not bound in the last {FRESH_FRAMES} frames", gbuffer::pass_key(&map.pass)));
+    let fresh = fresh_frames();
+    if now.saturating_sub(bound.frame) > fresh {
+        let stale = STALE_DISPATCHES.fetch_add(1, Relaxed) + 1;
+        if stale >= fallback_dispatches() {
+            return fallback(&format!(
+                "G-buffer {} not bound in the last {fresh} frames ({stale} dispatches)",
+                gbuffer::pass_key(&map.pass)
+            ));
+        }
+    } else {
+        STALE_DISPATCHES.store(0, Relaxed);
     }
     let mut held = Vec::new();
     let mut hit_tex = None;
     if !hit_off() {
         let noted = *HIT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((res, frame)) = noted
-            && now.saturating_sub(frame) <= FRESH_FRAMES
+            && now.saturating_sub(frame) <= fresh
             && let Ok(tex) = prepared_texture(list, res, "specular hit distance", &mut held, [1, 1])
             && matches!(unsafe { tex.GetDesc() }.Format.0 as u32, 41 | 54)
         {

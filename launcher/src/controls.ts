@@ -209,6 +209,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'fastPipelineCompile',
+    label: 'Fast Pipeline Compile',
+    description: 'Uses every CPU thread for the startup pipeline compile, past the 32 GB RAM cap (8 threads). In-game workers stay the same. Turn Off if the PC runs out of memory during the compile bar.',
+    control: 'toggle',
+  },
+  {
     key: 'subrenderWorkers',
     label: 'Subrender Workers',
     description: 'Command recording threads (valid range: 5–8; runtime clamps outside this range).',
@@ -465,6 +471,7 @@ export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir'
 export const advancedEngineFields: string[] = [
   'asyncCompute',
   'lazyPipelines',
+  'fastPipelineCompile',
   'subrenderWorkers',
   'mipBias',
   'streamBudget',

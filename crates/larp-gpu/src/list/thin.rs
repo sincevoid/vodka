@@ -686,10 +686,25 @@ fn threads() -> usize {
 
 fn start() {
     let n = threads();
+    // Desligado por padrão até uma medição A/B mostrar ganho (`LARP_THIN_PRIORITY=above`).
+    let boost_prio = matches!(
+        std::env::var("LARP_THIN_PRIORITY").ok().as_deref().map(str::trim),
+        Some("1" | "above" | "on" | "ABOVE" | "ON")
+    );
+    if boost_prio {
+        tracing::info!("deferred lists: translator threads at above-normal priority (LARP_THIN_PRIORITY)");
+    }
     for i in 0..n {
         let worker = move || {
             TRANSLATOR.set(true);
             SHARD.set(i.min(MOST_THREADS - 1));
+            if boost_prio {
+                // SAFETY: chamada simples na própria thread.
+                unsafe {
+                    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+                }
+            }
             loop {
                 let recording = {
                     let mut ready = held(&READY);
@@ -766,6 +781,7 @@ pub(crate) fn submitted_as(this: This) -> This {
 /// and lets the submitting thread steal & translate any queued recording in
 /// the batch before ever sleeping on a condvar.
 pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
+    let thin_t0 = std::time::Instant::now();
     let mut out = Vec::with_capacity(lists.len());
     let mut slots: Vec<Option<Arc<Recording>>> = Vec::with_capacity(lists.len());
     let mut pending: Vec<Arc<Recording>> = Vec::new();
@@ -860,6 +876,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             }
         }
     }
+    crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, thin_t0.elapsed().as_micros() as u64);
     final_out
 }
 

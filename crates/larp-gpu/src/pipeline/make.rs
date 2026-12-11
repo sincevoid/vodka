@@ -648,6 +648,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
+    crate::host::note_hitch_us(crate::host::HITCH_PSO_WAIT, waited.as_micros() as u64);
     if waited >= Duration::from_millis(50) {
         let kind = if p.computes() {
             "compute"
@@ -1580,6 +1581,18 @@ fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
 }
 
+/// `LARP_PIPELINE_HOLD_WORKERS` (`max` or a number): the workers while the
+/// title is held for its pipelines, past the RAM cap; the steady count in
+/// the world is unchanged, so only the startup compile takes the memory.
+fn hold_workers_override(logical: usize) -> Option<usize> {
+    let value = std::env::var("LARP_PIPELINE_HOLD_WORKERS").ok()?;
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "off" => None,
+        "max" | "full" => Some(logical.clamp(2, 24)),
+        n => n.parse::<usize>().ok().map(|v| v.clamp(2, 32)),
+    }
+}
+
 /// How many workers make pipelines: returns `(steady, while_held)`.
 /// `LARP_PIPELINE_WORKERS` (or `LARP_PRELOAD_THREADS` / `LARP_PRELOAD_CPU`:
 /// `low`, `medium`, `high`, `max`, or a number) overrides both counts.
@@ -1600,7 +1613,10 @@ fn worker_count() -> (usize, usize) {
     };
     let (workers, while_held) = match asked {
         Some(n) => (n, n),
-        None => (default_workers_for(logical, ram_gib), hold_workers_for(logical, ram_gib)),
+        None => (
+            default_workers_for(logical, ram_gib),
+            hold_workers_override(logical).unwrap_or_else(|| hold_workers_for(logical, ram_gib)),
+        ),
     };
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
     (workers, while_held)

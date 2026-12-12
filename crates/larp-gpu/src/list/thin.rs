@@ -686,22 +686,28 @@ fn threads() -> usize {
 
 fn start() {
     let n = threads();
-    // Desligado por padrão até uma medição A/B mostrar ganho (`LARP_THIN_PRIORITY=above`).
-    let boost_prio = matches!(
+    let boost_prio = !matches!(
         std::env::var("LARP_THIN_PRIORITY").ok().as_deref().map(str::trim),
-        Some("1" | "above" | "on" | "ABOVE" | "ON")
+        Some("0" | "normal" | "off" | "NORMAL" | "OFF")
     );
-    if boost_prio {
-        tracing::info!("deferred lists: translator threads at above-normal priority (LARP_THIN_PRIORITY)");
-    }
+    let fast_cores = matches!(
+        std::env::var("LARP_THIN_CORES").ok().as_deref().map(str::trim),
+        Some("1" | "fast" | "pcores" | "FAST" | "PCORES")
+    );
     for i in 0..n {
         let worker = move || {
             TRANSLATOR.set(true);
             SHARD.set(i.min(MOST_THREADS - 1));
+            if fast_cores {
+                crate::host::frame_thread();
+            }
             if boost_prio {
-                // SAFETY: chamada simples na própria thread.
+                crate::host::disable_thread_power_throttling();
+                // SAFETY: plain call on our own translator thread.
                 unsafe {
-                    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+                    };
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
                 }
             }
@@ -722,7 +728,12 @@ fn start() {
             tracing::warn!(error = %e, "deferred lists: a thread less to translate them");
         }
     }
-    tracing::info!(threads = n, "deferred lists: list calls are written down and translated by threads of ours (LARP_DEFER_LISTS=1, or auto: as tried)");
+    tracing::info!(
+        threads = n,
+        priority = if boost_prio { "above_normal" } else { "normal" },
+        cores = if fast_cores { "fast" } else { "all" },
+        "deferred lists: list calls are written down and translated by threads of ours (LARP_DEFER_LISTS=1, or auto: as tried)"
+    );
 }
 
 /// The front of a title list whose calls are written down.

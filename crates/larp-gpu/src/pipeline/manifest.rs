@@ -53,7 +53,14 @@ const RECORD: usize = 32;
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, how the title's work is spread over threads and host queues,
 /// and this switch itself.
-const RUNTIME_ONLY: [&str; 36] = [
+const RUNTIME_ONLY: [&str; 52] = [
+    "LARP_THIN_PRIORITY",
+    "LARP_THIN_CORES",
+    "LARP_BG_ECORES",
+    "LARP_PIPELINE_BANNER",
+    "LARP_IN_WORLD_PIPELINE_WORKERS",
+    "LARP_HITCH_MS",
+    "LARP_RR_PREWARM_SR",
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -76,6 +83,7 @@ const RUNTIME_ONLY: [&str; 36] = [
     "LARP_STACKS",
     "LARP_STACKS_AT_KILL",
     "LARP_TITLE_WATCHDOG",
+    "LARP_SUBMIT_AHEAD",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_WEATHER_FIX",
@@ -85,14 +93,22 @@ const RUNTIME_ONLY: [&str; 36] = [
     "LARP_SUBRENDER_WORKERS",
     "LARP_ONE_QUEUE",
     "LARP_ASYNC_COMPUTE",
-    "LARP_HITCH_MS",
     "LARP_RR_KEEP_SR",
     "LARP_RR_FRESH_FRAMES",
     "LARP_RR_FALLBACK_DISPATCHES",
-    "LARP_THIN_PRIORITY",
+    "LARP_HEAP_DIRECT",
+    "LARP_OBJECT_DIRECT",
+    "LARP_BARRIER_MERGE",
+    "LARP_SHED_DXIL",
+    "LARP_COMPACT_TEXTURES",
+    "LARP_GPU_DETILE",
+    "LARP_DLSS_KEEP_SR",
+    "LARP_MMCSS_RELAY",
+    "LARP_ALIAS_TILED",
+    "LARP_LATEWARP_PATH",
 ];
 /// Nor do those with these prefixes.
-const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
+const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
 
 /// `LARP_WARM_MANIFEST`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

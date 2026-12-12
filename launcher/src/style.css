@@ -2951,3 +2951,11 @@ dd {
 .kb-sens-control .input.num {
   width: 86px;
 }
+
+/* Jogo rodando com a janela sem foco: nada anima. */
+html.asleep *,
+html.asleep *::before,
+html.asleep *::after {
+  animation: none !important;
+  transition: none !important;
+}

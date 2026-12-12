@@ -681,6 +681,19 @@ function getTopbarSubtitle(): string {
   }
 }
 
+// Com o jogo rodando e a janela sem foco a interface dorme: sem animação nem atualização por segundo.
+let asleep = false
+function syncSleep(): void {
+  const want = !!process?.active && process.kind === 'play' && !document.hasFocus()
+  if (want === asleep) return
+  asleep = want
+  document.documentElement.classList.toggle('asleep', asleep)
+  if (asleep) return
+  updateChrome()
+  updateConsoleFilterCounts()
+  if (tab === 'Console') renderPane()
+}
+
 function updateTopbarLiveChip(): void {
   const chip = el('topbar-live-chip')
   if (!chip) return
@@ -4204,8 +4217,10 @@ function wireEvents(): void {
   )
 
   window.addEventListener('focus', () => {
+    syncSleep()
     void refreshSettings()
   })
+  window.addEventListener('blur', syncSleep)
 
   window.setInterval(() => {
     if (!document.hidden && (tab === 'Settings' || tab === 'Play')) {
@@ -4215,6 +4230,8 @@ function wireEvents(): void {
 
   window.setInterval(() => {
     if (!process?.active || !telemetry.startedAt) return
+    syncSleep()
+    if (asleep) return
     updateTopbarLiveChip()
     updateHeroLiveReadout()
     updateShaderDrawer()
@@ -4455,6 +4472,7 @@ async function main(): Promise<void> {
         if (process.kind === 'play') void refreshSettings()
       }
       updateChrome()
+      syncSleep()
     }),
     listen<LogLine[]>('process-log', ({ payload }) => {
       const ts = formatTimestamp()
@@ -4474,6 +4492,7 @@ async function main(): Promise<void> {
       if (logLines.length > MAX_LOG_LINES) {
         logLines.splice(0, logLines.length - MAX_LOG_LINES)
       }
+      if (asleep) return
       updateConsoleFilterCounts()
       if (tab === 'Console') appendConsoleLines(stamped)
     }),

@@ -302,7 +302,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             child.env_remove(key);
         }
     }
-    child.env("LARP_LOG", "info").env("NO_COLOR", "1");
+    // Teste sem medição (`scripts/play.ps1`): só erros no log.
+    let quiet = std::env::var("VODKA_QUIET").is_ok_and(|v| v.trim() == "1");
+    child.env("LARP_LOG", if quiet { "error" } else { "info" }).env("NO_COLOR", "1");
     if kind == Kind::Profile {
         return Ok(child);
     }
